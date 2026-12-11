@@ -10,7 +10,7 @@ A profile is a directory `~/.config/omph/profiles/<name>/`; every file is option
 | `skills/` | `<skill>/SKILL.md` directories |
 | `instructions.md` | Text appended to the system prompt |
 | `config.yml` | OMP settings overlay, e.g. `modelRoles` (not `disabledExtensions` / `skills.customDirectories`) |
-| `env` | Secrets, exactly one `KEY=VALUE` (optional `export `) per line, mode `600` |
+| `env` | Secrets, exactly one `KEY=VALUE` (optional `export `) per line, mode `600` where the filesystem can enforce it (no warning on Windows) |
 | `desc` | One-line description for `:ls` |
 
 ## Combining

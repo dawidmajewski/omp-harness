@@ -17,6 +17,19 @@ warn() { printf 'omph: %s\n' "$*" >&2; }
 trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf '%s' "$s"; }
 valid_name() { [[ $1 =~ ^[A-Za-z0-9_-]+$ ]]; }
 file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+# True when the given directory's filesystem enforces mode bits: probe a real
+# 644 -> 600 transition there, since MSYS on NTFS accepts chmod but keeps
+# reporting 644, and an unwritable probe dir must not silence the warning.
+modes_enforced() {
+  local d=${1:-$OMPH_HOME} t
+  t=$(mktemp "$d/.omph-mode.XXXXXX" 2>/dev/null) || return 1
+  chmod 644 "$t" 2>/dev/null
+  [ "$(file_mode "$t")" = 644 ] || { rm -f "$t"; return 1; }
+  chmod 600 "$t" 2>/dev/null
+  [ "$(file_mode "$t")" = 600 ] || { rm -f "$t"; return 1; }
+  rm -f "$t"
+  return 0
+}
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 # Print non-blank, non-comment lines of a list file, trimmed.
@@ -65,33 +78,38 @@ parse_marker() {
   [ -n "$MARKER_PROFILES" ] || die 1 "$file has no 'profiles'"
 }
 
-# A marker is trusted when its exact content (sha256) at its realpath was approved
-# by `omph :use` or `omph :trust`. Cloned or edited markers need re-approval.
-# Whole-line comparison: a path containing a newline can never match.
+# A marker is trusted when its exact content (sha256) and file identity match an
+# approved `sha256 path` line: identical bytes at another file are refused, while
+# aliases and symlinked routes to the same file are one entry. Cloned or edited
+# markers need re-approval.
 is_trusted() {
-  local f want line
+  local want line h p
   [ ! -L "$1" ] && [ -f "$OMPH_TRUST" ] || return 1
-  f=$(realpath "$1")
-  want="$(sha256 "$f") $f"
+  want=$(sha256 "$1")
   while IFS= read -r line || [ -n "$line" ]; do
-    [ "$line" != "$want" ] || return 0
+    h=${line%% *} p=${line#* }
+    [ "$h" = "$want" ] && [ -n "$p" ] && [ "$p" -ef "$1" ] && return 0
   done <"$OMPH_TRUST"
   return 1
 }
 
+# trust_marker <marker> [sha256]: stores the marker's realpath (readability) and
+# its content hash; a precomputed hash closes the rename window in :use.
 trust_marker() {
-  local f line tmp
+  local f line tmp p h=${2-}
   [ ! -L "$1" ] || die 1 "$1 is a symlink; refusing"
   f=$(realpath "$1")
   case $f in *$'\n'*) die 1 "refusing to trust a path containing a newline" ;; esac
+  [ -n "$h" ] || h=$(sha256 "$1")
   mkdir -p "$OMPH_HOME"
   tmp=$(mktemp "$OMPH_HOME/trusted.XXXXXX")
   if [ -f "$OMPH_TRUST" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
-      [ "${line#* }" = "$f" ] || printf '%s\n' "$line"
+      p=${line#* }
+      [ -n "$p" ] && [ "$p" -ef "$f" ] || printf '%s\n' "$line"
     done <"$OMPH_TRUST" >"$tmp"
   fi
-  printf '%s %s\n' "$(sha256 "$f")" "$f" >>"$tmp"
+  printf '%s %s\n' "$h" "$f" >>"$tmp"
   mv -f "$tmp" "$OMPH_TRUST"
 }
 
@@ -128,7 +146,8 @@ env_keys() {
 pool_servers() {
   [ -f "$MCP_POOL" ] || return 0
   command -v jq >/dev/null || die 1 "jq is required to read $MCP_POOL"
-  jq -r '.mcpServers // {} | keys[]' "$MCP_POOL"
+  # jq.exe on Windows ends lines with CRLF; a stray CR breaks the name check.
+  jq -r '.mcpServers // {} | keys[]' "$MCP_POOL" | sed $'s/\r$//'
 }
 
 # Resolve which profiles apply here into PROFILES (space-separated); empty = plain omp.
@@ -177,7 +196,7 @@ activate_profiles() {
     fi
     if [ -f "$dir/env" ]; then
       mode=$(file_mode "$dir/env")
-      [ "$mode" = 600 ] || warn "$dir/env has mode $mode; expected 600"
+      [ "$mode" = 600 ] || ! modes_enforced "$dir" || warn "$dir/env has mode $mode; expected 600"
       _omph_envs+=("$dir/env")
       keys="$keys $(env_keys "$dir/env")"
     fi
@@ -266,18 +285,24 @@ cmd_use() {
     [ -d "$OMPH_PROFILES_DIR/$p" ] || die 1 "profile '$p' not found (run: omph :init $p)"
   done
   target=$(git rev-parse --show-toplevel 2>/dev/null) || target=$PWD
-  case $(realpath "$target") in / | "$(realpath "$HOME")") die 2 "refusing to bind $target (would cover every unbound directory)" ;; esac
+  # Normalize to the shell's POSIX form (Git for Windows returns C:/…); trust
+  # entries are matched by file identity, so either form of the path resolves.
+  target=$(cd "$target" && pwd -P)
+  if [ "$target" -ef / ] || [ "$target" -ef "$HOME" ]; then
+    die 2 "refusing to bind $target (would cover every unbound directory)"
+  fi
   [ ! -L "$target/.omph" ] || die 1 "$target/.omph is a symlink; refusing"
   [ ! -e "$target/.omph" ] || [ -f "$target/.omph" ] || die 1 "$target/.omph is not a regular file; refusing"
-  local list tmp
+  local list tmp h
   list=$(printf '%s, ' "$@")
   list=${list%, }
   # Write then rename: mv replaces the path itself, never a file a link points to.
   tmp=$(mktemp "$target/.omph.XXXXXX")
   printf '# omph: profiles for this project (see omph :which)\nprofiles = %s\n' "$list" >"$tmp"
   chmod 644 "$tmp"
+  h=$(sha256 "$tmp")
   mv -f "$tmp" "$target/.omph"
-  trust_marker "$target/.omph"
+  trust_marker "$target/.omph" "$h"
   echo "omph: $target/.omph -> profiles = $list"
 }
 

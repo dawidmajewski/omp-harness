@@ -31,7 +31,7 @@ flowchart TD
 ## Security
 
 - The marker is data: strict `profiles = a, b`; names must match `[A-Za-z0-9_-]+`. It is never sourced.
-- Trust list (like direnv): `~/.config/omph/trusted` holds `sha256 path` of approved markers. `omph :use` writes and trusts; a cloned or edited marker is refused until `omph :trust`. Markers not owned by you are ignored; symlinked markers are refused (they would borrow another marker's trust).
+- Trust list (like direnv): `~/.config/omph/trusted` holds `sha256 path` of approved markers. `omph :use` writes and trusts; a cloned or edited marker is refused until `omph :trust`. Markers not owned by you are ignored; symlinked markers are refused (they would borrow another marker's trust). Entries are matched by file identity (`-ef`) plus content hash, so mount aliases and a route through a symlinked directory hit the same entry, while identical bytes in another file do not.
 - `base` applies in every unmarked directory, including untrusted clones: keep secrets out of `base`.
 - Nested runs start clean: shells spawned by omp inherit its environment, so every run first unsets the outer profiles' `KEY=VALUE` names (recorded in `OMPH_ENV_KEYS`; `PATH`/`HOME` kept).
 - Not isolated: MCP servers from a repo's own config (`.omp/mcp.json`, `.mcp.json`, `opencode.json`, `.cursor/`, …) and plugins still load; they belong to the repo you chose to trust.

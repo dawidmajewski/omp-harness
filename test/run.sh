@@ -138,5 +138,39 @@ t13() { [[ $line == "OMPH_PROFILES=acme,sales OMPH_TEST_SECRET=s3cret OMP_PROFIL
 check t13
 mv -f "$P/acme/env.bak" "$P/acme/env"
 
+NAME="14 MCP pool names survive CRLF output (Windows jq)"
+mkdir -p "$HOME/fakebin"
+cat >"$HOME/fakebin/jq" <<'EOF'
+#!/usr/bin/env bash
+printf 'playwright\r\nwiki\r\ntracker\r\nunused\r\n'
+EOF
+chmod +x "$HOME/fakebin/jq"
+PATH="$HOME/fakebin:$PATH" run "$HOME/work/proj/sub" -p hi
+t14() { [ $RC -eq 0 ] && ! grep -q 'unsupported MCP server name' "$ERR" \
+  && last_log | grep -q '^OMPH_PROFILES=acme,sales ' \
+  && grep -qx '  - "mcp:playwright"' "$FILES"; }
+check t14
+
+NAME="15 identical marker bytes in another directory are not trusted"
+mkdir -p "$HOME/copy"
+cp "$HOME/work/proj/.omph" "$HOME/copy/.omph"
+run "$HOME/copy" -p hi
+t15() { [ $RC -ne 0 ] && grep -q 'not trusted' "$ERR"; }
+check t15
+
+NAME="16 one marker through another path spelling stays trusted"
+ln -s "$HOME/work/proj" "$HOME/link" 2>/dev/null
+if [ -L "$HOME/link" ]; then
+  run "$HOME/link/sub" -p hi
+  t16() { [ $RC -eq 0 ] && ! grep -q 'not trusted' "$ERR"; }
+elif command -v cygpath >/dev/null 2>&1; then
+  alt=$(cygpath -u "$(cygpath -w "$HOME/work/proj/sub")")
+  run "$alt" -p hi
+  t16() { [ $RC -eq 0 ] && ! grep -q 'not trusted' "$ERR"; }
+else
+  t16() { echo "     skip: no symlinks and no cygpath" >&2; }
+fi
+check t16
+
 echo "passed: $pass  failed: $fail"
 [ $fail -eq 0 ]
